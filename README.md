@@ -1,98 +1,186 @@
-# Secret Resume Filter · Zama FHEVM
+# Private Credit Limit · Zama FHEVM
 
-Privacy-first recruiting on-chain. Candidates submit **encrypted** résumé attributes; the contract returns only a single **encrypted verdict** (FIT / NO FIT). Employers decrypt the verdict with **userDecrypt** via Zama’s Relayer SDK, while raw inputs and criteria remain private.
+**One‑line pitch:** Bank learns only **Approved/Declined** for a payment; the **actual credit limit stays encrypted** on‑chain via Zama FHEVM.
 
-> **Network**: Sepolia
-> **Contract (deployed)**: `0x12D716b26D896adC8994eFe4b36f11EF37158D96`
-> **Relayer SDK**: `@zama-fhe/relayer-sdk` v0.2.0
-> **Solidity**: 0.8.24 with `viaIR: true`, optimizer enabled
+* **Chain:** Sepolia testnet
+* **Contract (deployed):** `0x159a938D78CC0940626DcbA920230345d1720F26`
+* **Relayer SDK:** `@zama-fhe/relayer-sdk` **0.2.0** (CDN build)
+* **Frontend:** single‑page `index.html` (vanilla), located at **`frontend/public/index.html`**
+
+---
+
+## Table of contents
+
+* [Overview](#overview)
+* [Features](#features)
+* [Smart‑contract API](#smart-contract-api)
+* [Frontend](#frontend)
+* [Installation & Local run](#installation--local-run)
+* [Project layout](#project-layout)
+* [How it works (flow)](#how-it-works-flow)
+* [Security notes](#security-notes)
+* [Troubleshooting](#troubleshooting)
+* [FAQ](#faq)
+* [License](#license)
 
 ---
 
 ## Overview
 
-**Secret Resume Filter** is a minimal, production-style FHEVM dApp:
+**Private Credit Limit** is a demo dApp that stores a **per‑account encrypted credit limit** (`euint64`). When the bank (or merchant) submits an **encrypted purchase amount**, the smart contract computes **`limit ≥ amount`** homomorphically and emits only an **encrypted boolean verdict**. The caller privately decrypts the verdict off‑chain via **userDecrypt (EIP‑712)**. The limit value is never revealed.
 
-* **Employers** create positions and upload **encrypted criteria** (min experience, min education, required skills bitmask, max salary).
-* **Candidates** submit **encrypted applications** (same fields, encrypted locally in the browser).
-* The contract evaluates everything **homomorphically** and emits a handle for an **encrypted verdict**.
-* **Only the employer** gets decryption rights for the verdict (user-level EIP‑712 auth with Relayer SDK).
+Built using:
 
-This lets teams pre-screen candidates without revealing sensitive compensation expectations or personal data on-chain.
-
----
-
-## Core Features
-
-* 🔒 Fully encrypted inputs & criteria (Zama FHE Solidity lib).
-* ✅ Binary result only: **FIT / NO FIT** (as `ebool`).
-* 👤 Access control with `FHE.allow` — employer-only decryption.
-* 🧩 Bitmask skill check: `(skills & required) == required`.
-* 🔧 Clean separation of roles (Owner → creates positions, Employer → manages criteria, Candidate → applies).
-* ⚙️ Works with Relayer SDK v0.2.0 (WASM workers enabled).
+* **Zama FHEVM Solidity library** (`@fhevm/solidity`) — official ops only
+* **Relayer SDK 0.2.0** (`@zama-fhe/relayer-sdk`) — encryption + EIP‑712 user decrypt
+* **Ethers v6** — wallet, transactions, event parsing
 
 ---
 
-## Smart Contract
+## Features
 
-* File: `contracts/SecretResumeFilter.sol`
-* Inherits: `SepoliaConfig` from `@fhevm/solidity`
-* Uses only official Zama Solidity library: `@fhevm/solidity/lib/FHE.sol`
+* 🔐 **Encrypted storage** of credit limits per account (`euint64`).
+* 🧮 **Private comparison** `limit ≥ amount` → encrypted `ebool` verdict.
+* 👁️ **Bank visibility = verdict only** (Approved / Declined). No limit disclosure by default.
+* 🗝️ **Fine‑grained ACL** using `FHE.allow`, `FHE.allowThis`, `FHE.makePubliclyDecryptable`.
+* 🧰 **Admin tools**: set encrypted limit, dev plain setter, make public (audit), clear.
+* 🌐 **Sepolia‑ready** + built‑in chain switch.
+* 🧩 **Zero frameworks** frontend (drop‑in HTML), easy to port to React/Next later.
 
-### Main storage
+---
 
-```solidity
-struct Criteria {
-  euint8  minExp;          // candidate.yearsExp >= minExp
-  euint8  minEdu;          // candidate.eduLevel >= minEdu
-  euint16 requiredSkills;  // (skills & required) == required
-  euint32 maxSalary;       // candidate.expSalary <= maxSalary
-  address employer;        // decrypt rights holder
-  bool    exists;
-}
-```
+## Smart‑contract API
 
-### Key functions
+> Contract name used in the project: **`PrivateCreditLimitApproval`** (deployed address above).
 
-* `createPosition(uint256 positionId, address employer)` — owner creates/assigns a position to an employer.
-* `setCriteriaEncrypted(positionId, minExp, minEdu, reqSkills, maxSalary, proof)` — employer sets **encrypted** criteria via Relayer SDK.
-* `setCriteriaPlain(positionId, ...)` — dev helper; converts clear values to encrypted on-chain (avoid in prod).
-* `makeCriteriaPublic(positionId)` — demo helper to mark criteria publicly decryptable.
-* `getCriteriaHandles(positionId)` — returns `bytes32` handles for off-chain audits.
-* `evaluateApplication(positionId, yearsExp, eduLevel, skillsMask, expSalary, proof)` — returns encrypted `ebool` verdict; grants decryption right to the employer.
+**Write**
 
-> The `evaluateApplication` implementation aggregates conditions progressively inside scoped blocks to avoid `Stack too deep` and keeps gas reasonable.
+* `setLimitEncrypted(address account, bytes32 limitExt, bytes proof)` — store encrypted credit limit (`euint64`).
+* `setLimitPlain(address account, uint64 limitPlain)` — dev‑only convenience (converts to encrypted constant on‑chain).
+* `makeLimitPublic(address account)` — optionally mark a limit as publicly decryptable (demo/audit).
+* `clearLimit(address account)` — mark limit absent for an account.
 
-### Events
+**Read / Utils**
 
-* `PositionCreated(positionId, employer)`
-* `CriteriaUpdated(positionId, minExpH, minEduH, requiredSkillsH, maxSalaryH)`
-* `ApplicationEvaluated(positionId, candidate, employer, verdictHandle)`
+* `getLimitHandle(address account) → bytes32` — handle for the stored ciphertext (does not grant decryption rights).
+* `version() → string`
+* `owner() → address`
+
+**Core check**
+
+* `checkPayment(address account, bytes32 amountExt, bytes proof) → ebool` — compare stored limit vs encrypted amount; grants the verdict decryption right to `msg.sender`.
+
+**Event**
+
+* `PaymentChecked(address checker, address account, bytes32 resultHandle)` — emitted on each check; `resultHandle` is the ciphertext handle to be decrypted with **userDecrypt**.
 
 ---
 
 ## Frontend
 
-* Single-file app
-* Location: **`frontend/public/index.html`** (no build tools required; pure ESM and CDN).
-* Tech: Ethers v6 + Relayer SDK v0.2.0.
-* Design: neon-glass dark UI with skill chips, event scanning & one-click decrypt.
+* Location: **`frontend/public/index.html`**
+* Style: original, dark neon aesthetic; no external CSS frameworks.
+* SDKs (ESM):
 
-**What it does:**
+  * `https://cdn.zama.ai/relayer-sdk-js/0.2.0/relayer-sdk-js.js`
+  * `https://cdn.jsdelivr.net/npm/ethers@6.15.0/+esm`
+* Required meta headers are already present for WASM:
 
-1. Connects wallet and initializes Relayer SDK (`initSDK()` → `createInstance(...)`).
-2. Employer flow: create position → set encrypted criteria → scan `ApplicationEvaluated` → **userDecrypt** verdict.
-3. Candidate flow: pick position → encrypt 4 fields → submit → employer later decrypts the verdict.
+  ```html
+  <meta http-equiv="Cross-Origin-Opener-Policy" content="same-origin" />
+  <meta http-equiv="Cross-Origin-Embedder-Policy" content="require-corp" />
+  ```
 
+### Bank/operator flow in UI
 
-## Security
+1. Connect wallet (auto‑switch to Sepolia if needed).
+2. Enter **account** (owner of the limit) + **amount** (uint64, e.g., cents).
+3. SDK: `createEncryptedInput(contract).add64(amount).encrypt()` → `handles[0], proof`.
+4. Call `checkPayment(account, handles[0], proof)`.
+5. Parse `PaymentChecked` event → `resultHandle`.
+6. **userDecrypt** with EIP‑712 signature → show **Approved/Declined**.
 
-* This project demonstrates encrypted comparisons using FHEVM. Always audit before production use.
-* Keep Relayer SDK versions pinned (here: v0.2.0).
-* Never log plaintext candidate data; UI encrypts client-side prior to any chain call.
+### Admin flow in UI
+
+* **Set Encrypted** limit using `add64(limit)` + `setLimitEncrypted(...)`.
+* **Set Plain** limit for quick dev/testing (on‑chain converted to ciphertext).
+* **Make Public** for audits/demos (optional).
+* **Clear** to disable a limit for an account.
+
+---
+
+## Installation & Local run
+
+This is a static SPA. Any static HTTP server works. Below are a few options.
+
+### Prerequisites
+
+* Node.js ≥ 18 (for local http server)
+* Wallet extension (e.g. MetaMask) on **Sepolia**
+
+### Option A — quick serve with `http-server`
+
+```bash
+# from repo root
+npm i -g http-server
+http-server frontend/public -p 5173 --cors
+```
+
+Open: `http://localhost:5173/`
+
+### Option B — serve with `python`
+
+```bash
+cd frontend/public
+python3 -m http.server 5173
+```
+
+> ⚠️ For the Relayer WASM workers the page includes COOP/COEP meta tags. Serving with a local HTTP server (not `file://`) is recommended.
+
+---
+
+## Project layout
+
+```
+frontend/
+  public/
+    index.html        # SPA using Relayer SDK 0.2.0 + Ethers v6
+contracts/
+  PrivateCreditLimitApproval.sol  # (for reference)
+README.md
+```
+
+---
+
+## How it works (flow)
+
+**On‑chain**
+
+* Limits are stored as `euint64` under `mapping(address => euint64) _limit`.
+* On `checkPayment`, the contract computes `approved = FHE.ge(limitCt, amountCt)` and emits `PaymentChecked` with the encrypted verdict handle.
+* Access control: the verdict is allowed for **the caller only** via `FHE.allow(approved, msg.sender)`.
+
+**Off‑chain**
+
+* The frontend uses **Relayer SDK** to:
+
+  * Encrypt inputs (`createEncryptedInput().add64(...)`).
+  * Produce `proof` attesting the encryption.
+  * Build EIP‑712 payload and signature for **userDecrypt**.
+  * Decrypt the emitted verdict handle privately.
+
+---
+
+## Security notes
+
+* Only official Zama libraries are used; **no deprecated** packages.
+* No FHE ops in `view`/`pure` functions.
+* `euint256` arithmetic is intentionally **not** used; comparisons are performed on `euint64`.
+* Admin **makePublic** exposes the limit for audits — use **only** when intended.
+* This is a demo; review gas/DoS surfaces, event parsing, and input validation before production.
 
 ---
 
 ## License
 
-MIT — see `LICENSE` file.
+MIT — see `LICENSE` in the repository (or choose a license suitable for your org).
